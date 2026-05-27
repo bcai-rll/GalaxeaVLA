@@ -10,6 +10,7 @@ from omegaconf import DictConfig, OmegaConf
 from transformers.utils import ModelOutput
 
 from galaxea_fm.models.base_policy import BasePolicy
+from galaxea_fm.models.lora import format_trainable_parameter_stats
 from galaxea_fm.utils.pytorch_utils import set_global_seed
 
 from .galaxea_zero import GalaxeaZero
@@ -63,8 +64,14 @@ class GalaxeaZeroPolicy(BasePolicy):
 
         if self.model_config.get("pretrained_model_path", None):
             self.model.load_pretrained_weights()
+        lora_cfg = self.model_config.get("lora")
+        if lora_cfg and lora_cfg.get("enabled", False):
+            self.model.apply_lora(lora_cfg)
         self.model.tie_action_proprio_weights()
         self.model.freeze_unused_weights()
+        if lora_cfg and lora_cfg.get("enabled", False):
+            self.model.freeze_by_stage(stage=self.model_config.vla_training_strategy)
+        logger.info(format_trainable_parameter_stats(self.model))
 
     def get_optim_param_groups(self, lr, weight_decay):
         """

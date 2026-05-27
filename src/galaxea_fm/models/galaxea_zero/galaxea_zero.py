@@ -36,6 +36,14 @@ from torch import nn
 from accelerate.logging import get_logger
 from einops import rearrange
 
+from galaxea_fm.models.lora import (
+    DEFAULT_ACTION_TARGET_MODULES,
+    DEFAULT_PROJECTOR_TARGET_MODULES,
+    DEFAULT_VISION_TARGET_MODULES,
+    DEFAULT_VLM_TARGET_MODULES,
+    inject_lora_linear_modules,
+)
+
 from .modules import (
     ActionEncoder,
     ActionDecoder,
@@ -282,6 +290,63 @@ class GalaxeaZero(nn.Module):
     def freeze_all_weights(self):
         for _, param in self.named_parameters():
             param.requires_grad = False
+
+    def apply_lora(self, lora_cfg) -> int:
+        if not lora_cfg or not lora_cfg.get("enabled", False):
+            return 0
+
+        rank = int(lora_cfg.get("rank", 16))
+        alpha = float(lora_cfg.get("alpha", 32.0))
+        dropout = float(lora_cfg.get("dropout", 0.05))
+
+        counts = {
+            "vision_tower": inject_lora_linear_modules(
+                module=self.vision_tower,
+                target_module_names=lora_cfg.get(
+                    "vision_target_modules",
+                    DEFAULT_VISION_TARGET_MODULES,
+                ),
+                rank=rank,
+                alpha=alpha,
+                dropout=dropout,
+            ),
+            "projector": inject_lora_linear_modules(
+                module=self.multi_modal_projector,
+                target_module_names=lora_cfg.get(
+                    "projector_target_modules",
+                    DEFAULT_PROJECTOR_TARGET_MODULES,
+                ),
+                rank=rank,
+                alpha=alpha,
+                dropout=dropout,
+            ),
+            "vlm": inject_lora_linear_modules(
+                module=self.joint_model.mixtures["vlm"],
+                target_module_names=lora_cfg.get(
+                    "vlm_target_modules",
+                    DEFAULT_VLM_TARGET_MODULES,
+                ),
+                rank=rank,
+                alpha=alpha,
+                dropout=dropout,
+            ),
+        }
+
+        if lora_cfg.get("apply_to_action_expert", False):
+            counts["action_expert"] = inject_lora_linear_modules(
+                module=self.joint_model.mixtures["action"],
+                target_module_names=lora_cfg.get(
+                    "action_target_modules",
+                    DEFAULT_ACTION_TARGET_MODULES,
+                ),
+                rank=rank,
+                alpha=alpha,
+                dropout=dropout,
+            )
+
+        total_replaced = sum(counts.values())
+        logger.info(f"Applied LoRA adapters: {counts} | total replaced linear layers: {total_replaced}")
+        return total_replaced
     
     def freeze_by_stage(self, stage: str):
         if stage in {"full-finetune", "vla-full-train"}:
